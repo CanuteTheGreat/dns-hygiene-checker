@@ -1,7 +1,7 @@
 {
  "id": "dns-hygiene-checker",
  "last_full": "2026-12-19",
- "sha": "7df358866699119218ea660a11deafe108e2108c",
+ "sha": "3b4f8b808f68faec9eed27136d01072d691bd864",
  "survivors": [
   "dns_hygiene_checker.x__http_json__mutmut_11",
   "dns_hygiene_checker.x__http_json__mutmut_12",

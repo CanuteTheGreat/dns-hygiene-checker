@@ -99,7 +99,7 @@ class TestExitCodes(unittest.TestCase):
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
             self.assertEqual(p.returncode, 3, p.stdout + p.stderr)
             self.assertEqual(p.stdout, "")
-            self.assertIn("unexpected error: KeyError: 'kaboom'", p.stderr)
+            self.assertIn("dns-hygiene-checker: error: unexpected KeyError: 'kaboom' (this is a bug in dns-hygiene-checker", p.stderr)
             self.assertNotIn("Traceback", p.stderr)
 
 
@@ -200,17 +200,17 @@ class TestMainWrapperInProcess(unittest.TestCase):
         rc, out, err = self.run_main(["clean.test"], KeyError("kaboom"))
         self.assertEqual(rc, 3)
         self.assertEqual(out, "")
-        self.assertEqual(err, "dns-hygiene-checker: unexpected error: KeyError: 'kaboom'\n")
+        self.assertEqual(err, UNEXPECTED % ("KeyError", "'kaboom'"))
 
     def test_error_text_uses_type_name_and_message(self):
         rc, out, err = self.run_main(["clean.test", "--json"], ValueError("bad thing"))
         self.assertEqual((rc, out), (3, ""))
-        self.assertEqual(err, "dns-hygiene-checker: unexpected error: ValueError: bad thing\n")
+        self.assertEqual(err, UNEXPECTED % ("ValueError", "bad thing"))
 
     def test_quiet_does_not_hide_the_error_on_stderr(self):
         rc, out, err = self.run_main(["clean.test", "--quiet"], RuntimeError("x"))
         self.assertEqual((rc, out), (3, ""))
-        self.assertEqual(err, "dns-hygiene-checker: unexpected error: RuntimeError: x\n")
+        self.assertEqual(err, UNEXPECTED % ("RuntimeError", "x"))
 
     def test_argv_is_passed_through(self):
         # argv=None would fall back to sys.argv (pytest's own args) and exit 2 via argparse
@@ -240,47 +240,27 @@ class TestMainWrapperInProcess(unittest.TestCase):
             m._main = old
 
 
+UNEXPECTED = ("dns-hygiene-checker: error: unexpected %s: %s (this is a bug in dns-hygiene-checker, please report it "
+              "at https://errant.solutions/contact.html)\n")
+
+
 def squash(text):
     return " ".join(text.split())
 
 
-HELP_USAGE = ("usage: dns-hygiene-checker [-h] [--version] [--subdomains SUBDOMAINS] [--json] [-q] "
-              "[--doh-url DOH_URL] [--ct] [--zone-file FILE] [--cloudflare] [--only-discovered] "
-              "[--no-apex-checks] domains [domains ...]")
-HELP_OPTIONS = """positional arguments:
-  domains               domain(s) to check, e.g. example.com
-  -h, --help            show this help message and exit
-  --version             show program's version number and exit
-  --subdomains SUBDOMAINS
-                        comma-separated list of subdomains to check instead of
-                        the built-in common list
-  --json                emit JSON instead of text
-  -q, --quiet           print nothing on stdout (only the exit code and errors
-                        on stderr)
-  --doh-url DOH_URL     DNS-over-HTTPS JSON endpoint to query (default:
-                        https://cloudflare-dns.com/dns-query; e.g.
-                        https://dns.google/resolve)
-  --ct                  also check every subdomain found in Certificate
-                        Transparency logs (crt.sh, Cert Spotter)
-  --zone-file FILE      also check every name in this BIND-style zone file
-  --cloudflare          also check every record in the domain's Cloudflare
-                        zone (CLOUDFLARE_API_TOKEN)
-  --only-discovered     skip the built-in/--subdomains list; check only
-                        discovered names
-  --no-apex-checks      skip the MX/SRV/CAA/DNSSEC checks"""
-
-
 class TestHelpBody(unittest.TestCase):
-    def test_whole_help_body(self):
-        # the whole --help text (usage, description, every option and its help/metavar), with the
-        # 'options:' / 'optional arguments:' title (differs across Pythons) dropped
+    def test_help_blocks_and_summary(self):
         rc, out, err = cs.run_cli(TOOL, ["--help"], env={"COLUMNS": "80"})
         self.assertEqual((rc, err), (0, ""))
-        sys.path.insert(0, ROOT)
-        import dns_hygiene_checker as m
-        body = squash(out.replace("optional arguments:", "").replace("options:", ""))
-        want = squash("%s %s %s" % (HELP_USAGE, m.__doc__, HELP_OPTIONS.replace("options:", "")))
-        self.assertEqual(body, want)
+        self.assertIn("Find dangling DNS records and other DNS hygiene problems.\n", out)
+        for title in ("Target:", "Output:", "Failing:", "Network:", "Examples:", "Exit codes:"):
+            self.assertIn("\n" + title + "\n", out)
+        # the long description moved to README.md: --help has the summary only
+        self.assertNotIn("subdomain takeover", out.split("Target:")[0])
+        for opt in ("--subdomains LIST", "--ct", "--zone-file FILE", "--cloudflare", "--only-discovered",
+                    "--no-apex-checks", "--json", "-q, --quiet", "--fail-on {high,medium,low,never}",
+                    "--doh-url URL", "--timeout SECONDS"):
+            self.assertIn(opt, out)
 
     def test_hidden_test_hooks_stay_hidden_but_parse(self):
         rc, out, err = cs.run_cli(TOOL, ["--help"], env={"COLUMNS": "80"})
@@ -348,7 +328,7 @@ class TestMainInProcessBehaviour(unittest.TestCase):
             self.main(["z.test", "--only-discovered"])
         self.assertEqual(cm.exception.code, 2)
         self.assertTrue(self.err.getvalue().endswith(
-            "dns-hygiene-checker: error: --only-discovered needs --ct, --zone-file or --cloudflare\n"),
+            "dns-hygiene-checker: error: --only-discovered needs a source of names (add --ct, --zone-file or --cloudflare)\n"),
             self.err.getvalue())
 
     def test_only_discovered_skips_the_builtin_list(self):

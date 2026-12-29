@@ -24,13 +24,13 @@ DNS-over-HTTPS resolver (no local `dig`/`host` binary needed, no API key, no sig
 
 ```sh
 pipx install git+https://git.canutethegreat.com/CanuteTheGreat/dns-hygiene-checker.git        # latest release branch; puts `dns-hygiene-checker` on PATH
-pipx install git+https://git.canutethegreat.com/CanuteTheGreat/dns-hygiene-checker.git@v2.0.0  # a pinned release
+pipx install git+https://git.canutethegreat.com/CanuteTheGreat/dns-hygiene-checker.git@v2.1.0  # a pinned release
 brew install canutethegreat/errant-tools/dns-hygiene-checker   # after: brew tap canutethegreat/errant-tools https://git.canutethegreat.com/CanuteTheGreat/homebrew-errant-tools
 scoop install errant-tools/dns-hygiene-checker                 # after: scoop bucket add errant-tools https://git.canutethegreat.com/CanuteTheGreat/scoop-errant-tools
 ```
 
 Or download the single file (stdlib-only Python 3.7+) and run it directly:
-`curl -fsSLO https://errant.solutions/downloads/dns_hygiene_checker.py && python3 dns_hygiene_checker.py --help`.
+`curl -fsSLO https://errant.solutions/downloads/dns-hygiene-checker.py && python3 dns-hygiene-checker.py --help`.
 Every [release](https://git.canutethegreat.com/CanuteTheGreat/dns-hygiene-checker/releases) has a changelog, the wheel, the sdist and a `SHA256SUMS` file.
 The checksums are signed (`SHA256SUMS.asc`). Verify: `gpg --verify SHA256SUMS.asc SHA256SUMS` (key: https://errant.solutions/signing-key.asc, fingerprint `5439 3549 39B9 C055 2A68  E9BB E323 A6A3 AC0A 6506`, also in `keys/release-signing.asc`).
 Not on PyPI yet, so plain `pipx install dns-hygiene-checker` doesn't work until it's published there.
@@ -46,6 +46,7 @@ CLOUDFLARE_API_TOKEN=... dns-hygiene-checker example.com --cloudflare --only-dis
 dns-hygiene-checker example.com --json
 dns-hygiene-checker example.com --quiet                     # exit code only
 dns-hygiene-checker example.com --doh-url https://dns.google/resolve
+dns-hygiene-checker example.com --fail-on medium --timeout 5 # also fail on WARN; give up on a DoH request after 5 s
 ```
 
 **Which names get checked:** the built-in list of ~33 common names (or `--subdomains`),
@@ -56,6 +57,16 @@ Zone:DNS:Read in `CLOUDFLARE_API_TOKEN`). `--only-discovered` drops the built-in
 
 `--doh-url` picks any DNS-over-HTTPS endpoint that speaks the JSON API (default:
 Cloudflare's). `--quiet` (`-q`) prints nothing on stdout. Python 3.7+.
+
+`--timeout SECONDS` (default 10) is the time one DNS-over-HTTPS request may take. A smaller value also lowers
+the other limits: the port probe on 80/443 (4 s), the HTTP claim check (8 s) and the wildcard TLS probe (6 s) are
+never longer than `--timeout`. The discovery requests (Certificate Transparency and Cert Spotter 60 s, Cloudflare
+30 s) keep their limits unless you give `--timeout`, which then caps them too.
+
+What the tool does: it queries DNS only through DNS-over-HTTPS (Cloudflare's free resolver by default: no API key,
+no signup, no local `dig`/`host` needed; only the Python standard library, `socket` and `ssl`, is used), and checks
+the names listed above for the precondition of subdomain takeover, a CNAME pointing at a cloud resource that has
+since been deprovisioned or was never claimed, plus the everyday DNS-hygiene problems listed next.
 
 What it flags:
 - CNAME whose target doesn't resolve (WARN; FAIL when the target is one of 60 claimable
@@ -84,19 +95,27 @@ What it flags:
 
 `--no-apex-checks` skips the MX/SRV/CAA/DNSSEC checks.
 
-## Exit codes and JSON output
+## Exit codes, --fail-on and JSON output
 
 The tool follows the Errant Solutions CLI contract ([docs/CLI-CONTRACT.md](docs/CLI-CONTRACT.md)):
 
-Exit codes: `0` no FAIL findings, `1` at least one FAIL (takeover risk), `2` legacy: the
-resolver or a discovery source couldn't be queried (or bad arguments), `3` unexpected internal error.
-
 | Code | Meaning |
 |------|---------|
-| 0 | No FAIL findings (clean). |
-| 1 | At least one FAIL finding (takeover risk). |
-| 2 | Legacy: the resolver or a discovery source (CT, zone file, Cloudflare) couldn't be queried, so the report is incomplete (only when there is no FAIL finding; FAIL wins). Also bad arguments (usage error). |
-| 3 | Unexpected internal error (message on stderr, never a traceback). |
+| 0 | No finding at or above `--fail-on` (default: no FAIL finding, clean). |
+| 1 | At least one finding at or above `--fail-on` (default: a FAIL finding, a takeover risk). |
+| 2 | Usage or input error (no arguments prints the help and exits 2). Also, legacy: the resolver or a discovery source (CT, zone file, Cloudflare) couldn't be queried, so the report is incomplete (only when no finding made it 1; findings win). Prints `exit 2 (legacy: unreachable target)` on stderr. |
+| 3 | Unexpected error (one `dns-hygiene-checker: error: ...` line on stderr, never a traceback). |
+
+`--fail-on {high,medium,low,never}` (default `high`) sets the severity at which the tool exits 1. Severity of a
+finding: `FAIL` = high (takeover risk), `WARN` = medium, `INFO` = low. `OK` lines, the discovery notes
+("CT: 12 subdomain name(s) discovered") and the `ERROR` line of an incomplete report are not findings. The default
+`high` is exactly the behaviour before 2.1.0: exit 1 on a FAIL, never on WARN or INFO. `--fail-on medium` also fails
+on WARN, `--fail-on low` on any finding, `--fail-on never` always exits 0 for findings (an unreachable resolver is
+still the legacy exit 2: the report is incomplete, which is not a finding). There are no older `--fail-on` values
+to map: the option is new.
+
+Legacy codes are removed in the next major version, not before 2027-07-01. Until then exit 2 for an unreachable
+resolver or discovery source stays; the standard code for it is 3.
 
 `--json` prints exactly one JSON object: `schema_version` (1), `tool`, `version`, `exit_code` and
 `results` (domain -> list of findings with `name`, `level`, `message`). Before 2.0.0 the top level was

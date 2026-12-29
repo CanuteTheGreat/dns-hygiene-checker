@@ -2,6 +2,26 @@
 
 All notable changes. Versions are git tags; each tag has a Forgejo release with checksums.
 
+## 2.1.0 - 2026-12-29
+
+- Command-line standard (Errant `docs/CLI-STANDARD.md`): `--help` now has the layout shared by all Errant tools: a
+  one-line summary, option groups (Target, Output, Failing, Network), `Examples:` and one `Exit codes:` table, at most 80
+  columns wide. The long description that used to precede the options moved to the README.
+- New `--fail-on {high,medium,low,never}` (default `high`): exit 1 when a finding is at or above that severity.
+  Severity: FAIL = high, WARN = medium, INFO = low; OK lines, the discovery notes and the ERROR line are not findings.
+  The default `high` is exactly the old behaviour (exit 1 on a FAIL, never on WARN/INFO). `never` exits 0 for findings.
+- New `--timeout SECONDS` (default 10): the time one DNS-over-HTTPS request may take (this was fixed at 10 seconds).
+  A smaller value also lowers the port probe (4 s), the HTTP claim check (8 s) and the wildcard TLS probe (6 s), and,
+  when `--timeout` is given, the discovery requests (CT and Cert Spotter 60 s, Cloudflare 30 s).
+- Errors use one style on stderr: `dns-hygiene-checker: error: <what happened> (<what to do>)`, also for the
+  unexpected-error line (exit 3, no traceback). A mistyped option or choice says `did you mean ...?`; options are no
+  longer accepted as abbreviations (`--sub` is an error, write `--subdomains`).
+- No arguments (or no domain) prints the help on stderr and exits 2.
+- Exit 2 for an unreachable resolver or discovery source (legacy) now also prints `exit 2 (legacy: unreachable target)`
+  on stderr. Legacy codes are removed in the next major version, not before 2027-07-01.
+- The positional argument is shown as `domain` in `--help` (it was `domains`); `--doh-url` shows `URL`.
+- `--json` is unchanged (`version` is now 2.1.0).
+
 ## 2.0.0 - 2026-11-23
 
 - Shared Errant Solutions CLI contract: exit codes 0 clean, 1 findings, 2 usage/input error, 3 unexpected

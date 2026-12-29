@@ -185,6 +185,35 @@
    ]
   },
   {
+   "id": "fail-on",
+   "text": "`--fail-on {high,medium,low,never}` (default `high`) sets the severity at which the tool exits 1",
+   "tests": [
+    "tests/test_cli_standard.py::TestFailOn::test_every_value_on_every_severity",
+    "tests/test_cli_standard.py::TestFailOn::test_default_is_high_which_is_the_old_behaviour",
+    "tests/test_cli_standard.py::TestFailOn::test_severity_of_the_fixtures",
+    "tests/test_cli_standard.py::TestFailOn::test_discovery_notes_are_not_findings",
+    "tests/test_cli_standard.py::TestFailOn::test_never_keeps_legacy_2_for_an_unreachable_resolver",
+    "tests/test_cli_standard.py::TestFailOn::test_bad_value_is_a_usage_error_with_suggestion"
+   ],
+   "flags": [
+    "--fail-on"
+   ]
+  },
+  {
+   "id": "timeout",
+   "text": "`--timeout SECONDS` (default 10) is the time one DNS-over-HTTPS request may take",
+   "tests": [
+    "tests/test_cli_standard.py::TestTimeout::test_default_and_help",
+    "tests/test_cli_standard.py::TestTimeout::test_bad_values",
+    "tests/test_cli_standard.py::TestTimeout::test_timeout_limits_each_doh_request",
+    "tests/test_cli_standard.py::TestTimeout::test_a_larger_timeout_lets_a_slow_answer_through",
+    "tests/test_cli_standard.py::TestTimeout::test_timeout_limits_discovery_requests_when_given"
+   ],
+   "flags": [
+    "--timeout"
+   ]
+  },
+  {
    "id": "json",
    "text": "dns-hygiene-checker example.com --json",
    "tests": [
@@ -201,7 +230,7 @@
   },
   {
    "id": "exit-codes",
-   "text": "Exit codes: `0` no FAIL findings",
+   "text": "No finding at or above `--fail-on` (default: no FAIL finding, clean)",
    "tests": [
     "tests/test_dns_hygiene_checker.py::TestChecks::test_fail_exit_code",
     "tests/test_dns_hygiene_checker.py::TestCli::test_text_output_and_clean_exit",
@@ -213,7 +242,10 @@
     "tests/test_cli_contract.py::TestExitCodes::test_legacy_unreadable_zone_file_is_2",
     "tests/test_cli_contract.py::TestExitCodes::test_findings_beat_legacy_2",
     "tests/test_cli_contract.py::TestExitCodes::test_unknown_flag_is_2_with_empty_stdout",
-    "tests/test_cli_contract.py::TestExitCodes::test_internal_error_is_3_with_message_on_stderr"
+    "tests/test_cli_contract.py::TestExitCodes::test_internal_error_is_3_with_message_on_stderr",
+    "tests/test_cli_standard.py::TestErrorsAndHelp::test_no_arguments_prints_help_on_stderr_and_exits_2",
+    "tests/test_cli_standard.py::TestErrorsAndHelp::test_legacy_line_only_with_exit_2",
+    "tests/test_cli_standard.py::TestErrorsAndHelp::test_unexpected_error_is_one_line_and_exit_3"
    ]
   },
   {
@@ -249,7 +281,7 @@
   },
   {
    "id": "install-download",
-   "text": "https://errant.solutions/downloads/dns_hygiene_checker.py",
+   "text": "https://errant.solutions/downloads/dns-hygiene-checker.py",
    "tests": [
     "ci/install-channels.sh#https://errant.solutions/downloads/$FILE"
    ]

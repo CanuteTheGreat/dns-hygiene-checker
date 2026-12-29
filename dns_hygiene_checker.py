@@ -1,57 +1,12 @@
 #!/usr/bin/env python3
 """
-dns-hygiene-checker — find dangling DNS records before someone else finds them for you.
+dns-hygiene-checker: find dangling DNS records before someone else finds them for you.
 
-Checks a domain's common subdomains (or a supplied list) for the #1 precondition of
-subdomain takeover: a CNAME pointing at a cloud resource (S3 bucket, GitHub Pages,
-Heroku, Azure, Fastly, etc.) that has since been deprovisioned or never claimed. Also
-flags a few other everyday DNS-hygiene footguns:
-  - CNAME target resolves to NXDOMAIN (classic dangling-CNAME takeover setup)
-  - CNAME points at a known "claimable" cloud hostname pattern (github.io, s3
-    website endpoints, herokuapp.com, azurewebsites.net, fastly.net, etc.) with no
-    A/AAAA behind it — these are the ones attackers scan for specifically
-  - the same, when the platform answers with its "unclaimed" page. Some platforms let
-    the domain owner verify the domain (GitHub Pages, Vercel, Azure App Service, Pantheon),
-    after which no other account can attach it. There the finding says "possibly
-    claimable ... check your account" instead of "claimable", and adds that the unclaimed page only
-    means nothing is published (it looks the same on a verified domain); it says "claimable"
-    only where the provider's docs describe no such protection, or the record that
-    would show it (Azure's asuid TXT) is missing
-  - A records where some or all addresses no longer answer on port 80/443 (stale infra)
-  - SPF "include:" domain that exists but publishes no SPF record (permerror)
-  - SPF record referencing an "include:" domain that doesn't resolve
-  - Wildcard DNS present without a TLS cert that covers arbitrary subdomains
-  - NS delegations whose nameserver hostnames don't resolve (dangling delegation:
-    whoever registers that nameserver's domain controls the subdomain)
-  - MX and common SRV records pointing at hostnames that don't resolve
-  - no CAA record (any CA may issue for the domain), and DNSSEC not enabled
-
-Subdomains to check come from a built-in list of common names and/or
---subdomains, plus discovery: --ct (Certificate Transparency logs via crt.sh,
-falling back to Cert Spotter), --zone-file (a BIND zone file / export) and
---cloudflare (every record in the Cloudflare zone, token in
-CLOUDFLARE_API_TOKEN).
-
-Uses only the Python standard library (socket, ssl) plus DNS-over-HTTPS via Cloudflare's
-free public resolver (https://cloudflare-dns.com/dns-query) — no API key, no signup,
-no local `dig`/`host` binary required (this host doesn't have one).
-
-Usage:
-    dns-hygiene-checker example.com
-    dns-hygiene-checker example.com --subdomains www,mail,staging,old-blog
-    dns-hygiene-checker example.com --ct                 # + every name in CT logs
-    dns-hygiene-checker example.com --zone-file example.com.zone --only-discovered
-    CLOUDFLARE_API_TOKEN=... dns-hygiene-checker example.com --cloudflare
-    dns-hygiene-checker example.com --json
-    dns-hygiene-checker example.com --doh-url https://dns.google/resolve
-
-Exit codes: 0 = no FAIL findings, 1 = at least one FAIL (takeover risk),
-2 = the DNS-over-HTTPS resolver or a discovery source could not be queried (report
-incomplete; legacy code, kept) and also bad arguments, 3 = unexpected internal error.
---json prints one object: schema_version, tool, version, exit_code, results
-({domain: [findings]}); --quiet prints nothing on stdout.
+Checks a domain's common subdomains (or a supplied list) for subdomain-takeover preconditions and
+other everyday DNS-hygiene problems. What it flags, where the names come from, the severity of each
+finding, the exit codes and --fail-on are documented in README.md and in `--help`.
 """
-__version__ = "2.0.0"
+__version__ = "2.1.0"
 
 import argparse
 import json
@@ -244,7 +199,7 @@ def http_claim_check(host, ips=()):
         ctx = ssl.create_default_context()
         ctx.check_hostname = False
         ctx.verify_mode = ssl.CERT_NONE
-        raw = socket.create_connection((ips[0], 443), timeout=8)
+        raw = socket.create_connection((ips[0], 443), timeout=_cap(8))
         with ctx.wrap_socket(raw, server_hostname=host) as tls:
             tls.sendall(f"GET / HTTP/1.1\r\nHost: {host}\r\nUser-Agent: dns-hygiene-checker/1.0\r\n"
                         "Accept: text/html\r\nConnection: close\r\n\r\n".encode())
@@ -277,8 +232,23 @@ def http_claim_check(host, ips=()):
 # A run where the resolver can't be reached must not look like a clean report.
 RESOLVER_FAILURES = []
 
+# --timeout SECONDS: the time one DoH request may take. The other probes keep their own, shorter limits
+# (port 4 s, HTTP claim check 8 s, wildcard TLS 6 s) and a smaller --timeout lowers those too. Discovery
+# requests keep their own limits (CT and Cert Spotter 60 s, Cloudflare 30 s) unless --timeout is given.
+TIMEOUT = 10.0
+TIMEOUT_GIVEN = None  # the --timeout value when the user gave one, else None
 
-def doh_query(name, rtype, timeout=10):
+
+def _cap(seconds):
+    return min(seconds, TIMEOUT)
+
+
+def _dcap(seconds):
+    return seconds if TIMEOUT_GIVEN is None else min(seconds, TIMEOUT_GIVEN)
+
+
+def doh_query(name, rtype, timeout=None):
+    timeout = TIMEOUT if timeout is None else timeout
     url = f"{DOH_URL}?name={urllib.parse.quote(name)}&type={rtype}&do=1"
     req = urllib.request.Request(url, headers={"Accept": "application/dns-json"})
     try:
@@ -327,6 +297,7 @@ def txt_value(data):
 
 
 def check_port_open(host, port, timeout=4):
+    timeout = _cap(timeout)
     try:
         with socket.create_connection((host, port), timeout=timeout):
             return True
@@ -511,7 +482,7 @@ def wildcard_cert_verdict(probe, ips):
     if not ips:
         return None
     try:
-        raw = socket.create_connection((ips[0], 443), timeout=6)
+        raw = socket.create_connection((ips[0], 443), timeout=_cap(6))
     except OSError:
         return None
     ctx = ssl.create_default_context()
@@ -554,6 +525,7 @@ def audit(domain, subdomains, quiet=False, apex_checks=True, notes=()):
 
 
 def _http_json(url, headers=None, timeout=30):
+    timeout = _dcap(timeout)
     req = urllib.request.Request(url, headers=dict({"User-Agent": "dns-hygiene-checker/%s" % __version__,
                                                     "Accept": "application/json"}, **(headers or {})))
     with urllib.request.urlopen(req, timeout=timeout) as r:
@@ -638,48 +610,310 @@ def discover_cloudflare(domain):
     return relative_names(names, domain)
 
 
+ERRANT_CLI_INFO = {  # read by ci/gen_tools_table.py and ci/conformance.py (docs/CLI-STANDARD.md)
+    "network": True,
+    "unreachable_exit": 2,
+    "fail_on_aliases": {},
+    "legacy_flags": [],
+    "no_fail_on": None,
+}
+
+# severity of a finding, for --fail-on: FAIL = high, WARN = medium, INFO = low (OK and the ERROR line are not findings)
+SEVERITY = {"FAIL": "high", "WARN": "medium", "INFO": "low"}
+
+EXAMPLES = """\
+Examples:
+  $ dns-hygiene-checker example.com
+  $ dns-hygiene-checker example.com --subdomains www,mail,staging
+  $ dns-hygiene-checker example.com --ct --fail-on medium
+  $ dns-hygiene-checker example.com --zone-file example.com.zone --json
+
+Failing:
+  Severity of a finding: FAIL = high (takeover risk), WARN = medium, INFO =
+  low. OK lines and the discovery notes are not findings. The default (high)
+  exits 1 on a FAIL only, as before this option existed. When the DNS resolver
+  or a discovery source cannot be queried the report is incomplete: exit 2
+  (legacy, see below), also with --fail-on never, unless a finding made it 1.
+
+Exit codes:
+  0  no finding at or above --fail-on (default: no FAIL)
+  1  at least one finding at or above --fail-on
+  2  usage or input error; also (legacy) the DoH resolver or a discovery
+     source could not be queried, so the report is incomplete
+  3  unexpected error
+"""
+
+
+def build_parser():
+    ap = ErrantParser(
+        prog="dns-hygiene-checker",
+        description="Find dangling DNS records and other DNS hygiene problems.",
+        epilog=EXAMPLES)
+    ap.add_argument("--version", action="version", version="%(prog)s " + __version__)
+    tgt = ap.add_argument_group("Target")
+    tgt.add_argument("domains", nargs="+", metavar="domain", help="domain(s) to check, e.g. example.com")
+    tgt.add_argument("--subdomains", metavar="LIST",
+                     help="comma-separated list of subdomains to check instead of the built-in common list")
+    tgt.add_argument("--ct", action="store_true",
+                     help="also check every subdomain found in Certificate Transparency logs (crt.sh, Cert Spotter)")
+    tgt.add_argument("--zone-file", metavar="FILE", help="also check every name in this BIND-style zone file")
+    tgt.add_argument("--cloudflare", action="store_true",
+                     help="also check every record in the domain's Cloudflare zone (CLOUDFLARE_API_TOKEN)")
+    tgt.add_argument("--only-discovered", action="store_true",
+                     help="skip the built-in/--subdomains list; check only discovered names")
+    tgt.add_argument("--no-apex-checks", action="store_true", help="skip the MX/SRV/CAA/DNSSEC checks")
+    out = ap.add_argument_group("Output")
+    out.add_argument("--json", action="store_true", help="print one JSON document instead of text")
+    out.add_argument("-q", "--quiet", action="store_true",
+                     help="print nothing on stdout; the exit code (and errors on stderr) are the result")
+    fail = ap.add_argument_group("Failing")
+    errant_add_fail_on(fail, "high", ERRANT_CLI_INFO["fail_on_aliases"], what="a finding (FAIL = high, WARN = medium, INFO = low)")
+    net = ap.add_argument_group("Network")
+    net.add_argument("--doh-url", metavar="URL", default=DOH_URL,
+                     help="DNS-over-HTTPS JSON endpoint to query (default: %(default)s; e.g. https://dns.google/resolve)")
+    errant_add_timeout(net, 10.0, what="a DNS-over-HTTPS request")
+    ap.add_argument("--ct-url", default=CT_URL, help=argparse.SUPPRESS)
+    ap.add_argument("--certspotter-url", default=CERTSPOTTER_URL, help=argparse.SUPPRESS)
+    ap.add_argument("--cloudflare-api", default=CLOUDFLARE_API, help=argparse.SUPPRESS)
+    return ap
+
+
+# BEGIN errant_cli
+# Shared command-line block of the Errant Solutions free tools (stdlib only, Python 3.8+).
+# Source of truth: errant-solutions-web/ci/errant_cli.py. It is vendored between the BEGIN/END markers
+# into every single-file tool by ci/sync-errant-cli.py: do not edit the copy in a tool, edit the source
+# and run the sync. Standard: errant-solutions-web/docs/CLI-STANDARD.md.
+import argparse as _ec_argparse
+import difflib as _ec_difflib
+import os as _ec_os
+import re as _ec_re
+import shutil as _ec_shutil
+import sys as _ec_sys
+import textwrap as _ec_textwrap
+
+ERRANT_CLI_VERSION = 1
+ERRANT_HELP_COLUMNS = 80
+ERRANT_FAIL_ON = ("high", "medium", "low", "never")
+
+
+def errant_error(prog, what, todo):
+    """The one error style: `<command>: error: <what> (<what to do>)` on stderr. Returns the line."""
+    line = "%s: error: %s (%s)" % (prog, what, todo)
+    print(line, file=_ec_sys.stderr)
+    return line
+
+
+def errant_selftest():
+    """Call first thing in main(): ERRANT_SELFTEST_CRASH=1 forces an unexpected error, so exit code 3 is testable."""
+    if _ec_os.environ.get("ERRANT_SELFTEST_CRASH"):
+        raise RuntimeError("forced by ERRANT_SELFTEST_CRASH")
+
+
+def errant_unexpected(prog, exc):
+    """The one line for an unexpected error (no traceback); returns the exit code 3."""
+    errant_error(prog, "unexpected %s: %s" % (type(exc).__name__, exc),
+                 "this is a bug in %s, please report it at https://errant.solutions/contact.html" % prog)
+    return 3
+
+
+def errant_legacy_exit(code, reason):
+    """One stderr line for an exit code kept for existing scripts, e.g. `exit 2 (legacy: unreachable target)`."""
+    print("exit %d (legacy: %s)" % (code, reason), file=_ec_sys.stderr)
+
+
+def errant_positive_seconds(text):
+    try:
+        value = float(text)
+    except ValueError:
+        value = 0.0
+    if not value > 0 or value != value or value == float("inf"):
+        raise _ec_argparse.ArgumentTypeError("must be a number of seconds above 0, e.g. 10")
+    return value
+
+
+def errant_add_timeout(parser, default=10.0, what="each network request"):
+    """`--timeout SECONDS` for every tool that talks to the network."""
+    return parser.add_argument("--timeout", type=errant_positive_seconds, default=default, metavar="SECONDS",
+                               help="give up on %s after SECONDS (default %g)" % (what, default))
+
+
+def errant_add_fail_on(parser, default, aliases=None, what="a finding", extra=""):
+    """The one `--fail-on` flag: high|medium|low|never. `aliases` maps a legacy value onto one of them
+    (accepted, documented in --help, same exit code as before). Read it with errant_fail_on(args.fail_on, aliases)."""
+    aliases = dict(aliases or {})
+    note = ""
+    if aliases:
+        note = " Also accepted: %s." % ", ".join("%s (= %s)" % (k, v) for k, v in sorted(aliases.items()))
+    return parser.add_argument(
+        "--fail-on", choices=list(ERRANT_FAIL_ON) + sorted(aliases), default=default,
+        metavar="{%s}" % ",".join(ERRANT_FAIL_ON),
+        help="exit 1 when %s is at or above this severity; never = always exit 0 for findings "
+             "(default %s).%s%s" % (what, default, note, (" " + extra) if extra else ""))
+
+
+def errant_fail_on(value, aliases=None):
+    """Map an accepted alias onto high|medium|low|never."""
+    return (aliases or {}).get(value, value)
+
+
+def errant_severity_reaches(severity, fail_on):
+    """True when `severity` (high|medium|low, any case) is at or above the canonical `fail_on` threshold."""
+    if fail_on == "never":
+        return False
+    order = {"low": 1, "medium": 2, "high": 3}
+    return order.get(str(severity).lower(), 0) >= order[fail_on]
+
+
+class ErrantFormatter(_ec_argparse.RawDescriptionHelpFormatter):
+    """Help at most 80 columns wide, whatever the terminal says; description and epilog are wrapped per
+    paragraph (a paragraph with an indented line, such as `Examples:` or `Exit codes:` blocks, is kept as written); a long {a,b,c} choice list is
+    shown as the option's name in the usage and spelled out in its help text."""
+
+    def __init__(self, prog, indent_increment=2, max_help_position=24, width=None):
+        if width is None:
+            width = min(_ec_shutil.get_terminal_size().columns, ERRANT_HELP_COLUMNS) - 2
+        super().__init__(prog, indent_increment, max_help_position, width)
+
+    def _fill_text(self, text, width, indent):
+        out = []
+        for para in _ec_re.split(r"\n\s*\n", text.strip("\n")):
+            lines = para.split("\n")
+            if lines[0][:1] in (" ", "\t", "$") or any(ln[:1] in (" ", "\t") for ln in lines[1:]):
+                out.append("\n".join(indent + ln if ln.strip() else ln for ln in lines))
+            else:
+                out.append(_ec_textwrap.fill(" ".join(p.strip() for p in lines), max(width, 20), initial_indent=indent,
+                                             subsequent_indent=indent, break_long_words=False, break_on_hyphens=False))
+        return "\n\n".join(out)
+
+    @staticmethod
+    def _long_choices(action):
+        return (action.metavar is None and action.choices is not None
+                and len(",".join(str(c) for c in action.choices)) > 24)
+
+    def _metavar_formatter(self, action, default_metavar):
+        if self._long_choices(action):
+            name = action.dest.upper() if action.option_strings else action.dest
+            return lambda tuple_size: (name,) * tuple_size
+        return super()._metavar_formatter(action, default_metavar)
+
+    def _get_help_string(self, action):
+        text = action.help or ""
+        if self._long_choices(action):
+            text += " (one of: %s)" % ", ".join(str(c) for c in action.choices)
+        return text
+
+
+class ErrantParser(_ec_argparse.ArgumentParser):
+    """argparse with the Errant standard behaviour: no abbreviations, did-you-mean for flags and choices,
+    help on stderr and exit 2 when nothing (or a required argument) is given, errors in the one style
+    `<command>: error: <what> (<what to do>)`, exit code 2 for every usage error."""
+
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("allow_abbrev", False)
+        kwargs.setdefault("formatter_class", ErrantFormatter)
+        self._ec_help_on_empty = kwargs.pop("help_on_empty", True)
+        super().__init__(*args, **kwargs)
+
+    # -- helpers -------------------------------------------------------------------------------------------
+    def _ec_flags(self):
+        return sorted(f for a in self._actions if a.help != _ec_argparse.SUPPRESS for f in a.option_strings if f.startswith("--"))
+
+    def _ec_known(self):
+        return {f for a in self._actions for f in a.option_strings}
+
+    def _ec_hint(self):
+        return "run `%s --help`" % self.prog
+
+    def fail(self, what, todo=None):
+        """Usage error from tool code: `<command>: error: <what> (<todo>)`, exit 2."""
+        errant_error(self.prog, what, todo or self._ec_hint())
+        _ec_sys.exit(2)
+
+    def _ec_check_flags(self, args):
+        """Unknown flags are reported first (before a missing required argument hides them)."""
+        known = self._ec_known()
+        for tok in args:
+            if tok == "--":
+                return
+            if not tok.startswith("-") or tok == "-" or _ec_re.match(r"^-\d", tok):
+                continue
+            name = tok.split("=", 1)[0] if tok.startswith("--") else tok[:2]
+            if name in known:
+                continue
+            near = [f for f in self._ec_flags() if name.startswith("--") and f.startswith(name)][:3]  # an abbreviation
+            near = near or _ec_difflib.get_close_matches(name, self._ec_flags(), n=2, cutoff=0.6)
+            todo = ("did you mean %s? run `%s --help` for all options" % (" or ".join(near), self.prog)
+                    if near else self._ec_hint() + " for the options")
+            self.fail("unknown option %s" % name, todo)
+
+    # -- argparse hooks ------------------------------------------------------------------------------------
+    def parse_known_args(self, args=None, namespace=None):
+        argv = list(_ec_sys.argv[1:] if args is None else args)
+        if not argv and self._ec_help_on_empty and self.prefix_chars:
+            self.print_help(_ec_sys.stderr)
+            _ec_sys.exit(2)
+        self._ec_check_flags(argv)
+        return super().parse_known_args(argv, namespace)
+
+    def error(self, message):
+        m = _ec_re.match(r"the following arguments are required: (.*)$", message)
+        if m:
+            self.print_help(_ec_sys.stderr)
+            print(file=_ec_sys.stderr)
+            self.fail("missing required argument: %s" % m.group(1), "see the usage above")
+        m = _ec_re.match(r"unrecognized arguments: (.*)$", message)
+        if m:
+            self.fail("unexpected argument %s" % m.group(1).split()[0], self._ec_hint())
+        m = _ec_re.match(r"argument (.+?): invalid choice: '?(.*?)'? \(choose from (.*)\)$", message)
+        if m:
+            names, bad, shown = m.groups()
+            choices = [c.strip().strip("'") for c in shown.split(", ")]
+            near = _ec_difflib.get_close_matches(bad, choices, n=2, cutoff=0.5)
+            near = near or [c for c in choices if c.lower() == bad.lower()]
+            lead = "did you mean %s? " % " or ".join("'%s'" % n for n in near) if near else ""
+            self.fail("invalid value '%s' for %s" % (bad, names.split("/")[0]),
+                      "%schoose from %s" % (lead, ", ".join(choices)))
+        m = _ec_re.match(r"argument (.+?): expected (one argument|at least one argument|\d+ arguments?)$", message)
+        if m:
+            self.fail("%s needs a value" % m.group(1).split("/")[0], "for example `%s %s VALUE`; %s"
+                      % (self.prog, m.group(1).split("/")[0], self._ec_hint()))
+        m = _ec_re.match(r"argument (.+?): invalid (int|float|\w+) value: '?(.*?)'?$", message)
+        if m:
+            kind = {"int": "a whole number", "float": "a number"}.get(m.group(2), "a " + m.group(2))
+            self.fail("invalid value '%s' for %s" % (m.group(3), m.group(1).split("/")[0]), "expected " + kind)
+        m = _ec_re.match(r"argument (.+?): (.*)$", message)
+        if m:
+            self.fail("%s: %s" % (m.group(1).split("/")[0], m.group(2)), self._ec_hint())
+        self.fail(message, self._ec_hint())
+# END errant_cli
+
+
 def main(argv=None):
     """Run the CLI; an unexpected exception is exit 3 with a message on stderr, never a traceback."""
     try:
+        errant_selftest()
         return _main(argv)
     except Exception as e:  # noqa: BLE001 - contract: never exit 1 through a traceback
-        print("dns-hygiene-checker: unexpected error: %s: %s" % (type(e).__name__, e), file=sys.stderr)
-        return 3
+        return errant_unexpected("dns-hygiene-checker", e)
 
 
 def _main(argv=None):
-    global DOH_URL, CT_URL, CERTSPOTTER_URL, CLOUDFLARE_API
-    parser = argparse.ArgumentParser(prog="dns-hygiene-checker", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--version", action="version", version="%(prog)s " + __version__)
-    parser.add_argument("domains", nargs="+", help="domain(s) to check, e.g. example.com")
-    parser.add_argument("--subdomains", help="comma-separated list of subdomains to check "
-                                              "instead of the built-in common list")
-    parser.add_argument("--json", action="store_true", help="emit JSON instead of text")
-    parser.add_argument("-q", "--quiet", action="store_true", help="print nothing on stdout (only the exit code and errors on stderr)")
-    parser.add_argument("--doh-url", default=DOH_URL,
-                        help="DNS-over-HTTPS JSON endpoint to query (default: %(default)s; "
-                             "e.g. https://dns.google/resolve)")
-    parser.add_argument("--ct", action="store_true",
-                        help="also check every subdomain found in Certificate Transparency logs (crt.sh, Cert Spotter)")
-    parser.add_argument("--zone-file", metavar="FILE", help="also check every name in this BIND-style zone file")
-    parser.add_argument("--cloudflare", action="store_true",
-                        help="also check every record in the domain's Cloudflare zone (CLOUDFLARE_API_TOKEN)")
-    parser.add_argument("--only-discovered", action="store_true",
-                        help="skip the built-in/--subdomains list; check only discovered names")
-    parser.add_argument("--no-apex-checks", action="store_true", help="skip the MX/SRV/CAA/DNSSEC checks")
-    parser.add_argument("--ct-url", default=CT_URL, help=argparse.SUPPRESS)
-    parser.add_argument("--certspotter-url", default=CERTSPOTTER_URL, help=argparse.SUPPRESS)
-    parser.add_argument("--cloudflare-api", default=CLOUDFLARE_API, help=argparse.SUPPRESS)
+    global DOH_URL, CT_URL, CERTSPOTTER_URL, CLOUDFLARE_API, TIMEOUT, TIMEOUT_GIVEN
+    parser = build_parser()
     args = parser.parse_args(argv)
     DOH_URL, CT_URL, CERTSPOTTER_URL, CLOUDFLARE_API = args.doh_url, args.ct_url, args.certspotter_url, args.cloudflare_api
+    TIMEOUT = args.timeout
+    given = list(sys.argv[1:] if argv is None else argv)
+    TIMEOUT_GIVEN = args.timeout if any(a == "--timeout" or a.startswith("--timeout=") for a in given) else None
+    fail_on = errant_fail_on(args.fail_on, ERRANT_CLI_INFO["fail_on_aliases"])
     if args.only_discovered and not (args.ct or args.zone_file or args.cloudflare):
-        parser.error("--only-discovered needs --ct, --zone-file or --cloudflare")
+        parser.fail("--only-discovered needs a source of names", "add --ct, --zone-file or --cloudflare")
 
     base = [] if args.only_discovered else (args.subdomains.split(",") if args.subdomains else COMMON_SUBDOMAINS)
     base = [s.strip() for s in base if s.strip()]
 
     all_results = {}
-    resolver_failed = False
+    resolver_failed = reached = False
     for domain in args.domains:
         domain = domain.strip().replace("https://", "").replace("http://", "").rstrip("/").lower()
         del RESOLVER_FAILURES[:]
@@ -700,7 +934,9 @@ def _main(argv=None):
             except (RuntimeError, OSError, ValueError) as e:
                 RESOLVER_FAILURES.append(f"{label} discovery: {e}")
         subs = list(dict.fromkeys(base + [d for d in discovered if d]))
-        findings = notes + audit(domain, subs, quiet=args.json or args.quiet, apex_checks=not args.no_apex_checks, notes=notes)
+        audited = audit(domain, subs, quiet=args.json or args.quiet, apex_checks=not args.no_apex_checks, notes=notes)
+        reached = reached or any(errant_severity_reaches(SEVERITY.get(f[1], ""), fail_on) for f in audited)
+        findings = notes + audited
         if RESOLVER_FAILURES:
             resolver_failed = True
             msg = (f"{len(RESOLVER_FAILURES)} lookup(s) failed (DNS via {DOH_URL} or discovery), so this "
@@ -710,11 +946,12 @@ def _main(argv=None):
                 print(f"  [ERROR] {domain}: {msg}")
         all_results[domain] = [{"name": n, "level": l, "message": m} for n, l, m in findings]
 
-    has_fail = any(f["level"] == "FAIL" for res in all_results.values() for f in res)
-    code = 1 if has_fail else (2 if resolver_failed else 0)
+    code = 1 if reached else (2 if resolver_failed else 0)
     if args.json and not args.quiet:
         print(json.dumps({"schema_version": 1, "tool": "dns-hygiene-checker", "version": __version__,
                           "exit_code": code, "results": all_results}, indent=2))
+    if code == 2:
+        errant_legacy_exit(2, "unreachable target")
     return code
 
 

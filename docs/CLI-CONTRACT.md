@@ -1,5 +1,8 @@
 # CLI contract (Errant Solutions free tools, contract version 1)
 
+Generated from errant-solutions-web `ci/tools.json` by `ci/gen_docs.py`; do not edit by hand (the check in CI is red when it
+differs). The standard behind it: errant-solutions-web `docs/CLI-STANDARD.md`.
+
 All Errant Solutions command-line tools follow the same contract, so they can be dropped
 into CI pipelines and cron jobs the same way.
 
@@ -10,11 +13,12 @@ into CI pipelines and cron jobs the same way.
 | 0 | Clean: nothing at or above the failure threshold (or, for a verifier, the check passed). |
 | 1 | Findings: at least one finding at or above the failure threshold (or the check failed). |
 | 2 | Usage or input error: bad or missing arguments, a file that does not exist or cannot be read or parsed. |
-| 3 | Runtime or network error: a target could not be reached, a DNS/API call failed, a required system tool is missing. |
+| 3 | Runtime or network error: a target could not be reached, a DNS/API call failed, a required system tool is missing, an unexpected error. |
 
-A tool that documented a different code for one of these cases before the contract existed keeps
-that code, so scripts do not break. Such differences are listed in the tool's own README under
-"Exit codes" (marked "legacy").
+A tool that used another code for one of these cases before the contract existed keeps that code, so
+scripts do not break; it prints one stderr line (`exit 2 (legacy: unreachable target)`) when it uses it, and the
+legacy code is removed in the next major version of the tool (not before 2027-07-01). Such differences are listed
+under the tool's name below and in its README under "Exit codes".
 
 ## Output
 
@@ -26,18 +30,25 @@ that code, so scripts do not break. Such differences are listed in the tool's ow
 - `--quiet` / `-q` writes nothing to stdout (no report, no JSON); only the exit code and any
   errors on stderr remain. Files requested explicitly (for example `--html FILE`) are still
   written.
-- Errors and warnings go to stderr, never to stdout, also with `--json`.
+- Errors and warnings go to stderr, never to stdout, also with `--json`. Every error line is
+  `<command>: error: <what happened> (<what to do>)`.
 - The JSON Schema for each tool's `--json` output is `schema/<tool>.schema.json` in the
   repository, and is checked by the test suite on every push.
 
 ## dns-hygiene-checker
 
-| Code | Meaning |
-|------|---------|
-| 0 | No FAIL findings |
-| 1 | At least one FAIL finding (takeover risk) |
-| 2 | Bad arguments (usage). Legacy, kept from before the contract: also "the DNS-over-HTTPS resolver or a discovery source (CT logs, zone file, Cloudflare) could not be queried, report incomplete", when there is no FAIL finding |
-| 3 | Unexpected internal error |
+| Code | Meaning here |
+|------|--------------|
+| 0 | no finding at or above --fail-on (default: no FAIL) |
+| 1 | at least one finding at or above --fail-on |
+| 2 | usage or input error; also (legacy) the DoH resolver or a discovery source could not be queried, so the report is incomplete |
+| 3 | unexpected error |
+
+`--fail-on high|medium|low|never` (default `high`).
+
+`--timeout SECONDS` limits each network request.
+
+A target that cannot be reached exits 2 (legacy: this was always 2, so it stays 2 for existing scripts; stderr shows `exit 2 (legacy: unreachable target)`; it becomes 3 in the next major version, not before 2027-07-01).
 
 `--json` keys: `schema_version`, `tool`, `version`, `exit_code`, `results` (domain -> list of
 `{name, level, message}`; level is OK, INFO, WARN, FAIL or ERROR).

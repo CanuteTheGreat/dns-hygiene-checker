@@ -1,0 +1,19 @@
+# dns-hygiene-checker: mutants no user can tell from the original (the shared block's are in mutation-equivalent-errant.txt).
+# The incremental mutation gate reads every ci/mutation-equivalent*.txt as known survivors. Format: <mutmut key> # reason
+dns_hygiene_checker.x_doh_query__mutmut_13 # header name "Accept" -> "accept": urllib.request.Request capitalises header names, both are sent as "Accept"
+dns_hygiene_checker.x_doh_query__mutmut_14 # header name "Accept" -> "ACCEPT": urllib.request.Request capitalises header names, both are sent as "Accept"
+dns_hygiene_checker.x__http_json__mutmut_13 # header name "User-Agent" -> "user-agent": urllib capitalises header names, both are sent as "User-agent"
+dns_hygiene_checker.x__http_json__mutmut_14 # header name "User-Agent" -> "USER-AGENT": urllib capitalises header names, both are sent as "User-agent"
+dns_hygiene_checker.x__http_json__mutmut_19 # header name "Accept" -> "accept": urllib capitalises header names, both are sent as "Accept"
+dns_hygiene_checker.x__http_json__mutmut_20 # header name "Accept" -> "ACCEPT": urllib capitalises header names, both are sent as "Accept"
+dns_hygiene_checker.x__http_json__mutmut_34 # decode("utf-8", "replace") -> "UTF-8": Python normalises codec names, the same codec
+dns_hygiene_checker.x_http_claim_check__mutmut_55 # head.split(b" ", 2)[1] -> split(b" ")[1]: item [1] is the same whatever the maxsplit above 1
+dns_hygiene_checker.x_http_claim_check__mutmut_58 # head.split(b" ", 2)[1] -> split(b" ", 3)[1]: item [1] is the same whatever the maxsplit above 1
+dns_hygiene_checker.x_http_claim_check__mutmut_64 # body.decode("utf-8", errors="replace") -> decode(errors="replace"): utf-8 is the default codec
+dns_hygiene_checker.x_http_claim_check__mutmut_67 # decode("utf-8") -> decode("UTF-8"): Python normalises codec names, the same codec
+dns_hygiene_checker.x__main__mutmut_25 # errant_fail_on(v, None): the aliases argument is `(aliases or {})`, and the tool's aliases are {} anyway
+dns_hygiene_checker.x__main__mutmut_27 # errant_fail_on(v): the aliases argument defaults to None, same as {} (the tool has no aliases)
+dns_hygiene_checker.x__main__mutmut_51 # resolver_failed = reached = None: both are only tested for truth afterwards, None and False are both false
+dns_hygiene_checker.x__main__mutmut_124 # SEVERITY.get(level, "") -> None: errant_severity_reaches does str(x).lower() and an unknown severity ranks 0 either way
+dns_hygiene_checker.x__main__mutmut_126 # SEVERITY.get(level, ) -> None default: an unknown severity ranks 0 either way
+dns_hygiene_checker.x__main__mutmut_128 # SEVERITY.get(level, "XXXX"): an unknown severity ranks 0 either way
